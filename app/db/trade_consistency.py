@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import Connection, text
 
 from app.db.interfaces import CanonicalTradeFillUpsertRequest
+from app.db.raw_fields import db_raw_numeric
 
 
 _PROTECTED_FIELDS = (
@@ -24,8 +25,9 @@ _PROTECTED_FIELDS = (
     "commission",
     "fees",
     "net_cash",
+    "option_multiplier",
 )
-_NUMERIC_FIELDS = frozenset({"quantity", "price", "commission", "fees", "net_cash"})
+_NUMERIC_FIELDS = frozenset({"quantity", "price", "commission", "fees", "net_cash", "option_multiplier"})
 _ZERO_WHEN_MISSING_FIELDS = frozenset({"commission", "fees"})
 _PROTECTED_NUMERIC_QUANTUM = Decimal("0.00000001")
 
@@ -160,7 +162,9 @@ def _db_trade_rows_for_incoming_identities(
             "CASE WHEN BTRIM(COALESCE(raw.source_payload->>'tradeID', '')) "
             "IN ('', '-', '--', 'N/A') THEN NULL "
             "ELSE BTRIM(raw.source_payload->>'tradeID') END AS trade_id, "
-            "UPPER(BTRIM(COALESCE(raw.source_payload->>'levelOfDetail', ''))) AS level_of_detail "
+            "CASE WHEN BTRIM(COALESCE(raw.source_payload->>'levelOfDetail', '')) IN ('', '-', '--', 'N/A') "
+            "THEN CASE WHEN UPPER(BTRIM(raw.source_payload->>'transactionType'))='BOOKTRADE' THEN 'EXECUTION' END "
+            "ELSE UPPER(BTRIM(raw.source_payload->>'levelOfDetail')) END AS level_of_detail "
             "FROM raw_record raw JOIN raw_artifact artifact USING (raw_artifact_id) "
             "JOIN ingestion_run owner ON owner.ingestion_run_id=raw.ingestion_run_id "
             "LEFT JOIN ingestion_run completion "
@@ -172,7 +176,8 @@ def _db_trade_rows_for_incoming_identities(
             # Normalize JSON identities once, before matching the incoming batch.
             "), raw_identity_source AS MATERIALIZED ("
             "SELECT raw_record_id, account_id, transaction_id, "
-            "CASE WHEN source_ib_exec_id IN ('-', '--', 'N/A') THEN NULL "
+            "CASE WHEN level_of_detail<>'EXECUTION' THEN NULL "
+            "WHEN source_ib_exec_id IN ('-', '--', 'N/A') THEN NULL "
             "WHEN source_ib_exec_id<>'' THEN source_ib_exec_id "
             "WHEN level_of_detail='EXECUTION' AND transaction_id IS NOT NULL "
             "THEN 'FLEX_TXN:' || transaction_id "
@@ -191,8 +196,10 @@ def _db_trade_rows_for_incoming_identities(
             ") SELECT DISTINCT 'canonical' AS evidence_type, trade.account_id, "
             "trade.instrument_id::text AS instrument_id, trade.source_raw_record_id, "
             "trade.ib_exec_id, trade.transaction_id, trade.trade_timestamp_utc, trade.side, "
-            "trade.quantity, trade.price, trade.commission, trade.fees, trade.net_cash, trade.currency "
-            "FROM event_trade_fill trade JOIN incoming "
+            "trade.quantity, trade.price, trade.commission, trade.fees, trade.net_cash, trade.currency, "
+            f"CASE WHEN UPPER(BTRIM(origin.source_payload->>'assetCategory'))='OPT' THEN {db_raw_numeric('multiplier', 'origin')} "
+            "END AS option_multiplier FROM event_trade_fill trade JOIN raw_record origin "
+            "ON origin.raw_record_id=trade.source_raw_record_id JOIN incoming "
             "ON trade.account_id = incoming.account_id "
             "AND (trade.ib_exec_id = incoming.ib_exec_id "
             "OR (incoming.transaction_id IS NOT NULL AND trade.transaction_id = incoming.transaction_id)) "
@@ -201,7 +208,7 @@ def _db_trade_rows_for_incoming_identities(
             "raw.ib_exec_id, raw.transaction_id, NULL::timestamptz AS trade_timestamp_utc, "
             "NULL::text AS side, NULL::numeric AS quantity, NULL::numeric AS price, "
             "NULL::numeric AS commission, NULL::numeric AS fees, NULL::numeric AS net_cash, "
-            "NULL::text AS currency FROM raw_identity raw "
+            "NULL::text AS currency, NULL::numeric AS option_multiplier FROM raw_identity raw "
             "ORDER BY account_id, ib_exec_id, source_raw_record_id"
         ),
         {"identities_json": json.dumps(identities)},

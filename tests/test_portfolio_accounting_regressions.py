@@ -157,7 +157,10 @@ def test_last_day_value_requires_market_inputs(database, broker_valuation, missi
         response = client.get("/reports/pnl/by-instrument")
     assert response.status_code == 200
     item, = response.json()["items"]
-    assert Decimal(item["total_cost"]) == Decimal("200" if missing_input == "commission_fx" else "201")
+    if missing_input == "commission_fx":
+        assert item["total_cost"] is item["total_pnl"] is None
+    else:
+        assert Decimal(item["total_cost"]) == 201
     assert item["provisional"] is (missing_input is not None)
     if missing_input in (None, "commission_fx"):
         assert Decimal(item["last_day_value"]) == Decimal("220")

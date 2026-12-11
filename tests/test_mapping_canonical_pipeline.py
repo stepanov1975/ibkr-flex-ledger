@@ -1039,3 +1039,27 @@ def test_conversion_rate_identity_uses_own_date_and_pair_independent_of_row_ordi
     assert requests[0].report_date_local == "2026-08-20"
     assert len({request.transaction_id for request in (requests[0], *requests[2:])}) == 4
     assert requests[-1].transaction_id == "BROKER-FX-1"
+
+
+@pytest.mark.parametrize(("source", "utc"), [
+    ("20260114;093010", "2026-01-14T14:30:10+00:00"),
+    ("20260804;093010", "2026-08-04T13:30:10+00:00"),
+    ("2026-03-15T23:30:00", "2026-03-16T03:30:00+00:00"),
+    ("2026-08-04T09:30:10+02:00", "2026-08-04T07:30:10+00:00"),
+])
+def test_naive_trades_use_new_york_local_time(source, utc):
+    row = _execution_trade(dateTime=source, reportDate=source.split(";")[0].split("T")[0])
+    trade, = mapping_build_canonical_batch("U_TEST", "USD", [row]).trade_fill_requests
+    assert trade.trade_timestamp_utc == utc
+    assert trade.report_date_local == ("2026-03-15" if source == "2026-03-15T23:30:00" else utc[:10])
+
+
+def test_book_trade_order_is_not_an_execution_even_with_an_execution_reference():
+    row = _execution_trade(transactionType="BookTrade", levelOfDetail="ORDER", ibExecID="order-id")
+    assert not mapping_build_canonical_batch("U_TEST", "USD", [row]).trade_fill_requests
+
+
+def test_book_trade_with_no_detail_still_requires_an_identity():
+    row = _execution_trade(transactionType="BookTrade", levelOfDetail="", transactionID="", tradeID="")
+    with pytest.raises(MappingContractViolationError, match="stable execution identity"):
+        mapping_build_canonical_batch("U_TEST", "USD", [row])

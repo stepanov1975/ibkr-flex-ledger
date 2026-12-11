@@ -75,6 +75,19 @@ when their linked OpenPositions summary has an inconsistent business date. It re
 the stored amounts. Reprocess affected periods to rebuild snapshots without the
 inconsistent broker marks.
 
+Revision `20261211_21` requires a maintenance window and an online connection.
+It restores omitted lot and dividend-accrual occurrences from retained successful
+Flex reports after verifying their hashes. It converts previously unzoned execution
+times from New York time to UTC and rebuilds affected snapshots and lots using
+their original statement valuations. Explicit offsets and business dates are preserved.
+It also stores market value separately and allows unavailable P&L amounts.
+
+Compare the original and migrated XML checksums, event counts, lot balances and
+daily P&L on a restored copy before deployment. A schema downgrade preserves the
+recovered evidence and corrected timestamps. It cannot restore non-null constraints
+while unknown P&L amounts exist. Use the verified pre-upgrade backup to roll back
+the data and application together.
+
 Inspect the revision chain and applied state:
 
 ```bash

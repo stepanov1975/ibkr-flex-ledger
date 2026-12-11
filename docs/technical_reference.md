@@ -284,13 +284,18 @@ publish in one transaction. A failed publication leaves the previous ledger inta
 
 Ingestion and replay check execution identity and financial fields before publication. A changed
 execution/transaction identity, instrument, side, quantity, timestamp, currency, price,
-commission, fees or net cash fails with `TRADE_CONSISTENCY_CONFLICT`; retained raw IDs
+commission, fees, option multiplier or net cash fails with `TRADE_CONSISTENCY_CONFLICT`; retained raw IDs
 and conflicting fields identify the evidence. Optional IDs learned from successful raw
 reports remain part of later consistency checks without rewriting the canonical origin.
 No automatic merging or correction occurs.
 Report-derived close prices, FIFO/tax figures, descriptions and base FX values may refresh.
 Explicit placeholder execution IDs (`-`, `--`, `N/A`) are rejected; genuinely blank
-execution IDs retain the existing BookTrade fallback.
+execution IDs on BookTrade rows use the transaction or trade ID even when the
+detail level is omitted. Explicit non-execution rows are excluded. Option multipliers
+must agree across fills and the position for that contract. When a priced option
+reports commission, fees and taxes in the trade currency, the signed premium plus
+commission less fees and taxes must agree with net cash within 0.01. An omitted
+charge skips only the net cash check.
 
 Ingestion and replay hold the account's PostgreSQL session lock through the entire run,
 sharing that session with publication. Once an interrupted worker loses ownership, the
@@ -409,9 +414,13 @@ When an instrument already has a later published snapshot, historical imports
 and replays reuse its current identity and preserve its current symbol and aliases.
 
 Broker identifiers shared by distinct lot or dividend-accrual rows receive
-deterministic suffixes so every row survives raw persistence. Existing artifacts
-and their stored rows remain immutable: this change does not backfill rows omitted
-by earlier imports, and replay reads the rows already stored for those artifacts.
+deterministic suffixes so every row survives raw persistence. Migration
+`20261211_21` appends missing occurrences from checksum-verified XML. Original
+artifacts and previously extracted rows remain immutable.
+
+A backdated correction rebuilds affected snapshots in the publication transaction,
+using the original valuation run for each date. A late first trade also contributes
+to subsequent published dates. Unresolved corporate actions retain their review state.
 
 Run-detail diagnostics include request transport, polling, cumulative poll wait,
 preflight, XML extraction, artifact persistence, raw persistence, canonical raw
@@ -509,8 +518,9 @@ Included behavior:
 - UTC timestamps are retained while Flex statement dates drive daily snapshot boundaries
 
 Flex timestamps configured as `yyyy-MM-dd;HH:mm:ss Timezone`, including explicit
-`EST` and `EDT`, are converted to UTC using the supplied offset. Existing timestamps
-without a timezone continue to use the established UTC assumption.
+`EST` and `EDT`, are converted to UTC using the supplied offset. Offset-free execution
+times use `America/New_York` and follow daylight saving. Cash timestamps without
+an offset retain the UTC assumption. Explicit Flex business dates always take precedence.
 
 API endpoint additions:
 
@@ -656,7 +666,10 @@ responses include the fixed column order and `X-Schema-Version: v1`. Provenance 
 reported values to canonical events, raw-record identities, section names, and immutable
 source payloads. Instrument PnL JSON also exposes average cost per position unit, total cost,
 and last-day value for open positions. These values use the snapshot's functional currency;
-closed positions or positions without a cost basis return `null` for all three fields.
+closed positions return `null` for all three fields. An unavailable basis leaves both
+cost fields null. Independent market values remain available when historical FX is missing.
+A missing historical conversion makes dependent P&L fields and their aggregate totals
+null, including label totals. CSV exports use empty fields for these amounts.
 Last-day value also returns `null` when stored valuation provenance is unknown or
 required market or valuation FX inputs are missing; available cost fields remain visible.
 Historical trade, commission, or cashflow FX gaps and the provisional flag alone do not
@@ -706,7 +719,7 @@ are ordered by report date descending, then event ID descending for stable pages
 amounts retain their original currency and display withdrawals as positive magnitudes.
 
 The portfolio-summary report also summarizes all imported cost and dividend history in USD. Cost categories
-include trade and FX commissions, paid or received interest, withholding and transaction
+include trade and FX commissions, signed commission adjustments, paid or received interest, withholding and transaction
 taxes, and other instrument- or account-level fees. Net cost is positive for an expense and
 negative for a credit. Each category states whether it is already included in instrument
 PnL; the separate outside-instrument-PnL subtotal explains which costs affect the portfolio

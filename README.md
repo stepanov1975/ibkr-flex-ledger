@@ -122,6 +122,10 @@ Review the result in [ingestion run history](http://127.0.0.1:8000/ui/ingestion-
 | [Operations](http://127.0.0.1:8000/ui/operations) | Monitor import reliability and review corporate actions. |
 | [Import history](http://127.0.0.1:8000/ui/ingestion-runs) | Inspect run status and diagnostics. |
 
+Portfolio values come from the displayed IBKR statement date. Turn off **Hide zero positions** to see closed stocks and options. Their realized gains and losses are included in the totals. Trade times without an offset use New York time, including daylight saving, and the UI displays them in Jerusalem time.
+
+When historical exchange rates are missing, the dashboard shows **N/A** for affected costs, gains and totals. An available market value remains visible. Total profit uses cash plus securities less transfers, so account expenses and currency conversion can make it differ from instrument P&L.
+
 ## Scheduling, backups, and upgrades
 
 Starting Compose does not install scheduled jobs. On a Linux host with systemd, follow the [scheduler setup](deploy/systemd/README.md) to enable daily imports, daily backups and diagnostics retention, and weekly restore drills. The supplied units and job scripts require the `/stock_app` deployment and Compose project name `stock_app` used above. Enable the optional alert timer after configuring webhook or email delivery.

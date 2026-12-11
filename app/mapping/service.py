@@ -10,6 +10,7 @@ from app.domain.flex_parsing import (
     domain_flex_normalize_optional_text,
     domain_flex_parse_local_date,
     domain_flex_parse_timestamp_to_utc_iso,
+    domain_flex_parse_trade_timestamp,
 )
 from app.domain import domain_classify_corporate_action
 from app.db.interfaces import (
@@ -316,6 +317,7 @@ class CanonicalMappingService:
             ib_exec_id=trade_identity,
             transaction_id=self._mapping_optional_value(payload, "transactionID"),
             trade_timestamp_utc=trade_timestamp_utc,
+            option_multiplier=multiplier if asset_category == "OPT" else None,
             report_date_local=report_date_local,
             side=side,
             quantity=quantity,
@@ -330,6 +332,20 @@ class CanonicalMappingService:
             currency=currency,
             functional_currency=functional_currency,
         )
+        # Flex can include charges in netCash while omitting their individual fields.
+        if (trade_request.option_multiplier and trade_request.net_cash is not None and Decimal(price) > 0
+                and trade_request.commission is not None and trade_request.fees is not None):
+            commission_currency = self._mapping_optional_value(payload, "ibCommissionCurrency") or currency
+            taxes = self._mapping_optional_decimal_value(payload, "taxes", raw_record)
+            if taxes is not None and commission_currency.upper() == currency.upper() and side in {"BUY", "SELL"}:
+                gross = abs(Decimal(quantity)) * Decimal(price) * Decimal(trade_request.option_multiplier)
+                expenses = abs(Decimal(trade_request.fees)) + abs(Decimal(taxes))
+                expected = (-gross if side == "BUY" else gross) + Decimal(trade_request.commission) - expenses
+                if abs(expected - Decimal(trade_request.net_cash)) > Decimal("0.01"):
+                    raise MappingContractViolationError(
+                        "mapping contract violation: OPT multiplier and execution economics conflict with netCash "
+                        f"source_row_ref={raw_record.source_row_ref}"
+                    )
         return instrument_request, trade_request
 
     def _mapping_resolve_trade_identity(
@@ -349,6 +365,9 @@ class CanonicalMappingService:
         """
 
         payload = raw_record.source_payload
+        level_of_detail = self._mapping_optional_value(payload, "levelOfDetail")
+        if level_of_detail is not None and level_of_detail.upper() != "EXECUTION":
+            return None
         ib_exec_id = payload.get("ibExecID")
         if isinstance(ib_exec_id, str) and ib_exec_id.strip() in {"-", "--", "N/A"}:
             raise MappingContractViolationError(
@@ -357,8 +376,7 @@ class CanonicalMappingService:
             )
         if isinstance(ib_exec_id, str) and ib_exec_id.strip():
             return ib_exec_id
-        level_of_detail = self._mapping_optional_value(payload, "levelOfDetail")
-        if level_of_detail is None or level_of_detail.upper() != "EXECUTION":
+        if level_of_detail is None and (self._mapping_optional_value(payload, "transactionType") or "").upper() != "BOOKTRADE":
             return None
         transaction_id = self._mapping_optional_value(payload, "transactionID")
         if transaction_id is not None:
@@ -600,30 +618,9 @@ class CanonicalMappingService:
         """
 
         payload = raw_record.source_payload
-        return self._mapping_required_timestamp_value(payload, "dateTime", raw_record)
-
-    def _mapping_required_timestamp_value(
-        self,
-        payload: dict[str, object],
-        key: str,
-        raw_record: RawRecordForMapping,
-    ) -> str:
-        """Extract required timestamp value and normalize to UTC ISO-8601.
-
-        Args:
-            payload: Source payload object.
-            key: Required key in source payload.
-            raw_record: Raw row metadata for diagnostics.
-
-        Returns:
-            str: Normalized timestamp value in UTC ISO-8601 format.
-
-        Raises:
-            MappingContractViolationError: Raised when timestamp is missing or invalid.
-        """
-
+        key = "dateTime"
         value = self._mapping_required_value(payload, key, raw_record)
-        parsed_timestamp = self._mapping_try_parse_timestamp_to_utc(value)
+        parsed_timestamp = domain_flex_parse_trade_timestamp(value)
         if parsed_timestamp is None:
             raise MappingContractViolationError(
                 "mapping contract violation: invalid timestamp field "

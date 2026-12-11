@@ -290,6 +290,7 @@ class CanonicalTradeFillUpsertRequest:
     currency: str
     functional_currency: str
     metadata_source_raw_record_id: str | None = None
+    option_multiplier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -866,6 +867,7 @@ class LedgerCashflowRecord:
     amount_in_base: str | None = None
     currency: str = "USD"
     cash_action: str = ""
+    fx_rate_to_base: str | None = None
 
 
 @dataclass(frozen=True)
@@ -999,9 +1001,9 @@ class PnlSnapshotDailyUpsertRequest:
     instrument_id: str
     position_qty: str
     cost_basis: str | None
-    realized_pnl: str
-    unrealized_pnl: str
-    total_pnl: str
+    realized_pnl: str | None
+    unrealized_pnl: str | None
+    total_pnl: str | None
     fees: str
     withholding_tax: str
     currency: str
@@ -1010,6 +1012,7 @@ class PnlSnapshotDailyUpsertRequest:
     fx_source: str | None
     ingestion_run_id: str | None
     fx_dependencies: list[dict[str, str | None]] | None = None
+    market_value: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1042,9 +1045,9 @@ class PnlSnapshotDailyRecord:
     instrument_id: UUID
     position_qty: str
     cost_basis: str | None
-    realized_pnl: str
-    unrealized_pnl: str
-    total_pnl: str
+    realized_pnl: str | None
+    unrealized_pnl: str | None
+    total_pnl: str | None
     fees: str
     withholding_tax: str
     currency: str

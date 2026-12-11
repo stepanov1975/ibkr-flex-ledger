@@ -125,9 +125,12 @@ def _cash_base(event: dict[str, Any], fx_rates: ConversionRateHistory) -> Decima
     costs = (event["fees"] or Decimal("0")) + (event["withholding_tax"] or Decimal("0"))
     if amount is not None and costs == 0:
         return amount
+    direct = insight_decimal(event.get("payload", {}).get("fxRateToBase"))
     rate: Decimal | None
     if currency == "USD":
         rate = Decimal("1")
+    elif functional_currency == "USD" and direct is not None and direct > 0:
+        rate = direct
     else:
         selected = fx_rates.select(currency, "USD", event["report_date_local"])
         rate = insight_decimal(selected.fx_rate) if selected else None

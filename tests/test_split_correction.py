@@ -661,7 +661,7 @@ def test_correction_rewrites_sale_closed_lot_history(database, split_case, short
         assert lot.open_price == Decimal("66.66666667")
         assert lot.cost_basis_open == (-199 if short else 201)
         assert lot.realized_pnl_to_date == (-161 if short else 159) - closing_fees
-        assert lot.closed_at_utc.isoformat() == "2026-08-22T12:00:00+00:00"
+        assert lot.closed_at_utc.isoformat() == "2026-08-22T16:00:00+00:00"
         assert c.scalar(text("SELECT realized_pnl FROM pnl_snapshot_daily ORDER BY report_date_local DESC LIMIT 1")) == lot.realized_pnl_to_date
 
 

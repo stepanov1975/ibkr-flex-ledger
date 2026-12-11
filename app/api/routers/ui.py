@@ -50,6 +50,7 @@ def api_create_ui_router() -> APIRouter:
 
 _PNL_TOTAL_SCRIPT = """
 function formatPnlTotal(value,currency){
+if(value===null)return currency+' N/A';
 const negative=value.startsWith('-');const [whole,fraction='']=value.replace(/^-/,'').split('.');const digits=fraction.padEnd(3,'0');
 const cents=BigInt(whole)*100n+BigInt(digits.slice(0,2))+(digits[2]>='5'?1n:0n);
 return (negative&&cents!==0n?'-':'')+currency+' '+(cents/100n).toLocaleString('en-US')+'.'+String(cents%100n).padStart(2,'0');
@@ -74,6 +75,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;p
 @media(max-width:1000px){.card{grid-column:span 6}.half{grid-column:1/-1}}@media(max-width:650px){.card{grid-column:1/-1}}
 </style></head><body>
 <main><div class="grid">
+<div class="full muted"><strong id="statement-date"></strong> · P&amp;L includes closed positions and instrument cashflows. Total profit uses cash plus securities less net transfers and includes account costs and currency effects. <a href="/ui/account">Broker NAV includes accruals</a>.</div>
 <section class="card summary-card"><h2>Latest portfolio P&amp;L</h2><div id="total-pnl" class="metric">—</div><div id="pnl-state" class="muted"></div></section>
 <section class="card summary-card"><h2>Realized</h2><div id="realized-pnl" class="metric">—</div></section>
 <section class="card summary-card"><h2>Unrealized</h2><div id="unrealized-pnl" class="metric">—</div></section>
@@ -89,13 +91,15 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;p
 const el=id=>document.getElementById(id);const esc=value=>String(value??'');
 function cell(row,value,cls=''){const td=document.createElement('td');td.textContent=esc(value);if(cls)td.className=cls;row.append(td)}
 function formatCurrency(value,currency){if(value===null||value===undefined)return 'N/A';const amount=Number(value);if(!Number.isFinite(amount)||!currency)return esc(value);try{return new Intl.NumberFormat('en-US',{style:'currency',currency,currencyDisplay:'code',minimumFractionDigits:2,maximumFractionDigits:2}).format(amount)}catch{return esc(value)}}
-function formatPosition(value){const amount=Number(value);return Number.isFinite(amount)?new Intl.NumberFormat('en-US',{minimumFractionDigits:0,maximumFractionDigits:3}).format(amount):esc(value)}
+function formatPosition(value){const amount=Number(value);return Number.isFinite(amount)?new Intl.NumberFormat('en-US',{minimumFractionDigits:0,maximumFractionDigits:8}).format(amount):esc(value)}
 function formatPercent(value){if(value===null||value===undefined)return 'N/A';const amount=Number(value);return Number.isFinite(amount)?new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}).format(amount)+'%':'N/A'}
 async function json(url){const response=await fetch(url);const data=await response.json();if(!response.ok)throw new Error(data?.message||data?.code||response.statusText);return data}
 let latestPnlItems=[];
 function renderPnl(){el('pnl').replaceChildren();const hideZero=el('hide-zero-positions').checked;const query=el('symbol-search').value.trim().toUpperCase();const stocks=el('show-stocks').checked,options=el('show-options').checked;for(const item of latestPnlItems){if(hideZero&&Number(item.position_qty)===0)continue;const category=item.asset_category.trim().toUpperCase();if(!((stocks&&category==='STK')||(options&&category==='OPT')))continue;if(!item.symbol.toUpperCase().includes(query))continue;const tr=document.createElement('tr');const symbolCell=document.createElement('td');const link=document.createElement('a');link.href='/ui/stocks/'+encodeURIComponent(item.instrument_id);link.textContent=item.symbol+(item.provisional?' (Provisional)':'');if(item.provisional)link.className='bad';symbolCell.append(link);tr.append(symbolCell);cell(tr,formatPosition(item.position_qty));cell(tr,formatCurrency(item.average_cost,item.currency));cell(tr,formatCurrency(item.total_cost,item.currency));cell(tr,formatCurrency(item.last_day_value,item.currency));cell(tr,formatCurrency(item.realized_pnl,item.currency));cell(tr,formatCurrency(item.unrealized_pnl,item.currency));cell(tr,formatCurrency(item.total_pnl,item.currency));el('pnl').append(tr)}el('pnl-empty').textContent=el('pnl').children.length?'':'No instruments match your filters.'}
 async function loadPnl(){
 const result=await json('/reports/pnl/latest');latestPnlItems=result.items;renderPnl();
+const day=result.report_date_local;
+el('statement-date').textContent=day?'P&L as of '+day.slice(8)+'/'+day.slice(5,7)+'/'+day.slice(2,4):'No P&L snapshots';
 el('pnl-state').textContent=result.provisional?'Provisional totals — see Operations for details':'';
 el('pnl-state').className=result.provisional?'bad':'muted';
 for(const [id,field] of [['total-pnl','total_pnl'],['realized-pnl','realized_pnl'],['unrealized-pnl','unrealized_pnl']]){
@@ -192,8 +196,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;p
 </div></main><script>""" + _PNL_TOTAL_SCRIPT + """
 const el=id=>document.getElementById(id); const esc=value=>String(value??'');
 function cell(row,value,cls=''){const td=document.createElement('td');td.textContent=esc(value);if(cls)td.className=cls;row.append(td)}
-function formatCurrency(value,currency){const amount=Number(value);if(!Number.isFinite(amount)||!currency)return esc(value);try{return new Intl.NumberFormat('en-US',{style:'currency',currency,currencyDisplay:'code',minimumFractionDigits:2,maximumFractionDigits:2}).format(amount)}catch{return esc(value)}}
-function formatPosition(value){const amount=Number(value);return Number.isFinite(amount)?new Intl.NumberFormat('en-US',{minimumFractionDigits:0,maximumFractionDigits:3}).format(amount):esc(value)}
+function formatCurrency(value,currency){if(value===null||value===undefined)return 'N/A';const amount=Number(value);if(!Number.isFinite(amount)||!currency)return esc(value);try{return new Intl.NumberFormat('en-US',{style:'currency',currency,currencyDisplay:'code',minimumFractionDigits:2,maximumFractionDigits:2}).format(amount)}catch{return esc(value)}}
+function formatPosition(value){const amount=Number(value);return Number.isFinite(amount)?new Intl.NumberFormat('en-US',{minimumFractionDigits:0,maximumFractionDigits:8}).format(amount):esc(value)}
 const uiDateTimeFormatter=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 function formatDate(value){const match=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(String(value??''));return match?`${match[3]}/${match[2]}/${match[1].slice(-2)}`:'—'}
 function formatDateTime(value){if(!value)return '—';const timestamp=new Date(value);return Number.isNaN(timestamp.getTime())?'—':uiDateTimeFormatter.format(timestamp).replace(',','')}

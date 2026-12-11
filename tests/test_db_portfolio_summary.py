@@ -414,7 +414,7 @@ def test_portfolio_summary_classifies_costs_by_pnl_treatment_rules() -> None:
     cost_query = connection.executed_queries[3]
     assert (
         "CASE WHEN event.cash_action='Withholding Tax' THEN true "
-        "WHEN event.cash_action='Other Fees' THEN event.instrument_id IS NOT NULL "
+        "WHEN event.cash_action IN ('Other Fees','Commission Adjustments') THEN event.instrument_id IS NOT NULL "
         "ELSE false END AS included_in_instrument_pnl"
     ) in cost_query
 

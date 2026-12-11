@@ -232,11 +232,15 @@ def db_stock_history(engine: Engine, account_id: str, instrument_id: UUID) -> di
                 and snapshot['position_qty'] != 0):
             unit_value = (snapshot['cost_basis'] + snapshot['unrealized_pnl']) / snapshot['position_qty']
             unrealized = remaining * unit_value - lot['cost_basis_remaining']
+        realized = lot.pop('realized_pnl_to_date')
+        if snapshot and snapshot['unrealized_pnl'] is None and snapshot['cost_basis'] is None:
+            lot['cost_basis_remaining'] = None
         lot.update(
             conid=member['conid'], symbol=member['symbol'], asset_category=member['asset_category'],
             currency=snapshot['currency'] if snapshot else None,
             open_quantity=direction * lot['open_quantity'], remaining_quantity=remaining,
-            realized_pnl=lot.pop('realized_pnl_to_date') if snapshot else None, unrealized_pnl=unrealized,
+            realized_pnl=realized if snapshot.get('realized_pnl') is not None else None,
+            unrealized_pnl=unrealized,
             provisional=snapshot['provisional'] if snapshot else True,
             status=('closed' if remaining == 0 else 'partially_closed'
                     if lot['remaining_quantity'] < lot['open_quantity'] else 'open'),
@@ -249,7 +253,7 @@ def db_stock_history(engine: Engine, account_id: str, instrument_id: UUID) -> di
         group = [row for row in positions if row['currency'] == currency]
         totals.append({
             'currency': currency,
-            **{key: None if missing_snapshot else sum((row[key] for row in group), Decimal('0'))
+            **{key: None if missing_snapshot or any(row[key] is None for row in group) else sum((row[key] for row in group), Decimal('0'))
                for key in ('realized_pnl', 'unrealized_pnl', 'total_pnl')},
         })
     dates = {row['report_date_local'] for row in snapshots.values()}

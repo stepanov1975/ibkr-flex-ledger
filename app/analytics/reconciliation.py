@@ -19,7 +19,7 @@ class ReconciliationDiff:
     metric: str
     broker_value: Decimal | None
     economic_value: Decimal | None
-    abs_diff: Decimal
+    abs_diff: Decimal | None
     rel_diff: Decimal | None
     tolerance_abs: Decimal
     tolerance_rel: Decimal
@@ -43,7 +43,8 @@ def analytics_build_reconciliation_diffs(source_rows: list[ReconciliationSourceR
         for metric in ("position_qty", *_MONEY_METRICS):
             if row.asset_category.strip().upper() in {"CASH", "FX"} and metric in {"position_qty", "unrealized_pnl"}:
                 continue
-            economic_value = Decimal(getattr(row, metric))
+            economic_raw = getattr(row, metric)
+            economic_value = None if economic_raw is None else Decimal(economic_raw)
             broker_raw = getattr(row, f"broker_{metric}")
             broker_value = None if broker_raw is None else Decimal(broker_raw)
             if metric == "position_qty":
@@ -55,8 +56,8 @@ def analytics_build_reconciliation_diffs(source_rows: list[ReconciliationSourceR
                 tolerance_rel = _RELATIVE_TOLERANCE
                 formula = "abs(a-b) <= abs_tol OR abs(a-b)/max(abs(b),1e-9) <= rel_tol"
 
-            if broker_value is None:
-                abs_diff = abs(economic_value)
+            if broker_value is None or economic_value is None:
+                abs_diff = abs(economic_value) if economic_value is not None else None
                 rel_diff = None
                 within_tolerance = False
             else:
@@ -83,7 +84,7 @@ def analytics_build_reconciliation_diffs(source_rows: list[ReconciliationSourceR
                     within_tolerance=within_tolerance,
                     formula_context=formula,
                     sources=row.sources_by_metric.get(metric, []),
-                    provisional=row.provisional or broker_value is None,
+                    provisional=row.provisional or broker_value is None or economic_value is None,
                 )
             )
     return diffs

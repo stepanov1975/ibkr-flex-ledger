@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any, ContextManager
+from contextlib import contextmanager
+from typing import Any, Iterator
 from uuid import UUID
 
 from sqlalchemy import Engine, text
@@ -11,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .session import db_connection_scope, db_transaction_scope
 from .published_flex_sections import db_published_flex_sections_by_date
-from .raw_fields import db_raw_numeric, db_trade_is_delivery
+from .raw_fields import db_cash_transaction_rate, db_raw_numeric, db_trade_is_delivery
 from .trade_consistency import db_validate_trade_consistency
 
 from app.db.interfaces import (
@@ -169,9 +170,14 @@ class SQLAlchemyCanonicalPersistenceService(CanonicalPersistenceRepositoryPort, 
 
         self._engine = engine
 
-    def db_canonical_transaction(self) -> ContextManager[None]:
+    @contextmanager
+    def db_canonical_transaction(self) -> Iterator[None]:
         """Commit canonical events and their projections as one publication."""
-        return db_transaction_scope(self._engine)
+        from .snapshot_repair import repair_changed_snapshots
+
+        with db_transaction_scope(self._engine), db_connection_scope(self._engine) as connection:
+            yield
+            repair_changed_snapshots(connection)
 
     def db_canonical_validate_trade_fills(self, requests: list[CanonicalTradeFillUpsertRequest]) -> None:
         """Reject inconsistent source executions before canonical publication."""
@@ -676,6 +682,16 @@ class SQLAlchemyCanonicalPersistenceService(CanonicalPersistenceRepositoryPort, 
                             "amount_in_base = EXCLUDED.amount_in_base, "
                             "withholding_tax = EXCLUDED.withholding_tax, "
                             "fees = EXCLUDED.fees, "
+                            # The mutation trigger ignores provenance-only changes. A new
+                            # transaction rate can change economics without changing amounts.
+                            "updated_at_utc = CASE WHEN EXCLUDED.currency<>EXCLUDED.functional_currency "
+                            "AND (EXCLUDED.amount_in_base IS NULL OR COALESCE(EXCLUDED.fees,0)<>0 "
+                            "OR COALESCE(EXCLUDED.withholding_tax,0)<>0) AND "
+                            f"(SELECT {db_cash_transaction_rate()} FROM raw_record raw "
+                            "WHERE raw.raw_record_id=event_cashflow.source_raw_record_id) IS DISTINCT FROM "
+                            f"(SELECT {db_cash_transaction_rate()} FROM raw_record raw "
+                            "WHERE raw.raw_record_id=EXCLUDED.source_raw_record_id) "
+                            "THEN clock_timestamp() ELSE event_cashflow.updated_at_utc END, "
                             "is_correction = event_cashflow.is_correction "
                             "OR event_cashflow.amount IS DISTINCT FROM EXCLUDED.amount "
                             "OR event_cashflow.report_date_local IS DISTINCT FROM EXCLUDED.report_date_local"

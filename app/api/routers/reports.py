@@ -103,7 +103,8 @@ def api_create_reports_router(settings: AppSettings, repository: PortfolioReposi
             decimal_context.prec = 48
             totals = [
                 {"currency": currency, **{
-                    key: format(sum(Decimal(getattr(row, key)) for row in group), "f")
+                    key: None if any(getattr(row, key) is None for row in group) else
+                    format(sum(Decimal(getattr(row, key)) for row in group), "f")
                     for key in ("realized_pnl", "unrealized_pnl", "total_pnl")
                 }}
                 for currency, group in sorted(grouped.items())
@@ -302,7 +303,7 @@ def _instrument_json(row: InstrumentPnlReportRecord) -> dict[str, object]:
     payload = _instrument_csv(row)
     position = Decimal(row.position_qty)
     if position == 0 or row.cost_basis is None:
-        payload.update({"average_cost": None, "total_cost": None, "last_day_value": None})
+        payload.update({"average_cost": None, "total_cost": None, "last_day_value": row.market_value if position else None})
     else:
         total_cost = Decimal(row.cost_basis)
         valuation_available = row.valuation_source in {
@@ -312,7 +313,10 @@ def _instrument_json(row: InstrumentPnlReportRecord) -> dict[str, object]:
         payload.update({
             "average_cost": str(total_cost / position),
             "total_cost": str(total_cost),
-            "last_day_value": str(total_cost + Decimal(row.unrealized_pnl)) if valuation_available else None,
+            "last_day_value": row.market_value or (
+                str(total_cost + Decimal(row.unrealized_pnl))
+                if valuation_available and row.unrealized_pnl is not None else None
+            ),
         })
     payload["provisional"] = row.provisional
     payload["unresolved_case_count"] = row.unresolved_case_count

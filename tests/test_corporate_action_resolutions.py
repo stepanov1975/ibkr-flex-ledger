@@ -448,3 +448,41 @@ def test_manual_split_correction_rechecks_downstream_transfer_atomically(databas
         assert lots == ({'NEXT': 2} if reactivate else {'SEED': 4})
         assert connection.scalar(text("SELECT p.provisional FROM pnl_snapshot_daily p JOIN instrument i USING(instrument_id) "
                                       "WHERE i.symbol='NEXT' AND p.report_date_local='2026-08-21'")) is not reactivate
+
+
+def test_restored_identifier_change_accepts_legacy_reverse_collation(database, monkeypatch):
+    from app.db import corporate_action_evidence
+    from app.db.corporate_action_accounting import CorporateActionAccountingRevision
+
+    _, _, case = _case(database)
+    client = _resolution_client(database)
+    base = f"/corporate-actions/cases/{case['case_id']}/resolution"
+    body = {'treatment': 'security_transfer', 'note': 'Verified identifier change'}
+    # Simulate the original approval being signed under the opposite sort order.
+    with monkeypatch.context() as patch:
+        patch.setattr(corporate_action_evidence, 'sorted', lambda rows, key: sorted(rows, key=key, reverse=True), raising=False)
+        preview = client.post(base + '/preview', json=body).json()
+        assert client.post(base + '/apply', json={**body, 'preview_token': preview['preview_token']}).status_code == 200
+    with database.begin() as connection:
+        revision = CorporateActionAccountingRevision(connection)
+        movement, = revision.security_movements('INTEGRITY', '2026-08-21')
+        assert Decimal(movement.quantity) == 2
+        connection.execute(text("UPDATE instrument SET currency='EUR' WHERE conid='900002'"))
+        with pytest.raises(ValueError, match='evidence changed'):
+            revision.security_movements('INTEGRITY', '2026-08-21')
+
+
+def test_transfer_rebuild_skips_dates_before_destination_exists(database):
+    harness, _, case = _case(database)
+    harness[1].payload_bytes = _SEEDED_PAYLOAD.replace(b'20260821', b'20260820')
+    assert harness[0].job_execute('ingestion_run').status == 'success'
+    client = _resolution_client(database)
+    base = f"/corporate-actions/cases/{case['case_id']}/resolution"
+    body = {'treatment': 'security_transfer', 'note': 'Matched broker legs'}
+    preview = client.post(base + '/preview', json=body).json()
+    assert client.post(base + '/apply', json={**body, 'preview_token': preview['preview_token']}).status_code == 200
+    with database.connect() as connection:
+        assert connection.scalar(text(
+            "SELECT count(*) FROM pnl_snapshot_daily JOIN instrument USING(instrument_id) "
+            "WHERE symbol='NEXT' AND report_date_local<'2026-08-21'"
+        )) == 0
