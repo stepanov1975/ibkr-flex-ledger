@@ -611,6 +611,8 @@ class StockLedgerSnapshotService:
                             valuation_source = "EOD_MARK_MISSING_ALL_SOURCES"
                     elif broker_unrealized is not None and valuation_fx_rate is not None:
                         unrealized_pnl = broker_unrealized * valuation_fx_rate
+                        if converted_broker_cost is not None:
+                            market_value = converted_broker_cost + unrealized_pnl
                         valuation_source = "openpositions_unrealized_pnl"
                     else:
                         cost_basis = self._decimal_or_none(snapshot_cost_basis)

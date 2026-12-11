@@ -292,9 +292,10 @@ Report-derived close prices, FIFO/tax figures, descriptions and base FX values m
 Explicit placeholder execution IDs (`-`, `--`, `N/A`) are rejected; genuinely blank
 execution IDs on BookTrade rows use the transaction or trade ID even when the
 detail level is omitted. Explicit non-execution rows are excluded. Option multipliers
-must agree across fills and the position for that contract. For priced options with
-same-currency charges, the signed premium plus commissions less fees and taxes must
-agree with supplied net cash within 0.01 in the trade currency.
+must agree across fills and the position for that contract. When a priced option
+reports commission, fees and taxes in the trade currency, the signed premium plus
+commission less fees and taxes must agree with net cash within 0.01. An omitted
+charge skips only the net cash check.
 
 Ingestion and replay hold the account's PostgreSQL session lock through the entire run,
 sharing that session with publication. Once an interrupted worker loses ownership, the

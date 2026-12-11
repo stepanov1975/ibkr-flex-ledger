@@ -70,12 +70,25 @@ def test_backdated_dividend_correction_repairs_later_pnl(database):
 def _option_report(multiplier='100'):
     root = _report()
     trade = root.find('.//Trade')
-    trade.attrib.update(assetCategory='OPT', tradePrice='2', quantity='1', multiplier=multiplier,
+    trade.attrib.update(assetCategory='OPT', tradePrice='2', quantity='1', multiplier=multiplier, taxes='0',
                         netCash=str(-2 * int(multiplier) - 1))
     root.find('.//OpenPosition').attrib.update(assetCategory='OPT', multiplier=multiplier, position='1',
                                               markPrice='2.2', positionValue=str(Decimal('2.2') * int(multiplier)))
     root.find('.//CashTransactions').clear()
     return root
+
+
+@pytest.mark.parametrize('omitted', ['ibCommission', 'fees', 'taxes'])
+def test_incomplete_option_charges_do_not_reject_valid_fills(database, omitted):
+    root = _option_report()
+    trade = root.find('.//Trade')
+    trade.attrib.pop(omitted)
+    if omitted != 'ibCommission':
+        trade.set('netCash', '-202')
+    harness = _harness(database)
+    assert _import(harness, root) == 'success'
+    root.find('.//OpenPosition').set('multiplier', '1')
+    assert _import(harness, root) == 'failed'
 
 
 def test_conflicting_option_multiplier_is_atomic(database):
@@ -131,12 +144,16 @@ def test_cash_conversion_is_consistent(database, rate, expected):
     assert not item.provisional
 
 
-def test_missing_trade_fx_withholds_basis_and_pnl_but_keeps_market_value(database):
+@pytest.mark.parametrize('position,expected_value', [('2', 275), ('3', 400)])
+def test_missing_trade_fx_withholds_basis_and_pnl_but_keeps_market_value(database, position, expected_value):
     root = _report()
     trade = root.find('.//Trade')
     trade.set('currency', 'GBP')
     trade.attrib.pop('fxRateToBase')
-    root.find('.//OpenPosition').attrib.update(currency='GBP', fxRateToBase='1.25')
+    broker = root.find('.//OpenPosition')
+    broker.attrib.update(currency='GBP', fxRateToBase='1.25', position=position)
+    if position == '3':
+        broker.attrib.update(costBasisMoney='300', fifoPnlUnrealized='20', positionValue='320')
     assert _import(_harness(database), root) == 'success'
     portfolio = SQLAlchemyPortfolioService(database)
     settings = AppSettings(_env_file=None, account_id='INTEGRITY', ibkr_flex_token='test', ibkr_flex_query_id='test')
@@ -159,7 +176,7 @@ def test_missing_trade_fx_withholds_basis_and_pnl_but_keeps_market_value(databas
         assert not unrealized['economic_value'] and not unrealized['abs_diff']
     item, = latest['items']
     assert item['provisional']
-    assert Decimal(item['last_day_value']) == 275
+    assert Decimal(item['last_day_value']) == expected_value
     for key in ('cost_basis', 'average_cost', 'total_cost', 'unrealized_pnl', 'total_pnl'):
         assert item[key] is None
     assert latest['totals_by_currency'][0]['total_pnl'] is None

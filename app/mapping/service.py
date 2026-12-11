@@ -332,13 +332,15 @@ class CanonicalMappingService:
             currency=currency,
             functional_currency=functional_currency,
         )
-        if trade_request.option_multiplier and trade_request.net_cash is not None and Decimal(price) > 0:
+        # Flex can include charges in netCash while omitting their individual fields.
+        if (trade_request.option_multiplier and trade_request.net_cash is not None and Decimal(price) > 0
+                and trade_request.commission is not None and trade_request.fees is not None):
             commission_currency = self._mapping_optional_value(payload, "ibCommissionCurrency") or currency
-            if commission_currency.upper() == currency.upper() and side in {"BUY", "SELL"}:
+            taxes = self._mapping_optional_decimal_value(payload, "taxes", raw_record)
+            if taxes is not None and commission_currency.upper() == currency.upper() and side in {"BUY", "SELL"}:
                 gross = abs(Decimal(quantity)) * Decimal(price) * Decimal(trade_request.option_multiplier)
-                taxes = self._mapping_optional_decimal_value(payload, "taxes", raw_record)
-                expenses = abs(Decimal(trade_request.fees or "0")) + abs(Decimal(taxes or "0"))
-                expected = (-gross if side == "BUY" else gross) + Decimal(trade_request.commission or "0") - expenses
+                expenses = abs(Decimal(trade_request.fees)) + abs(Decimal(taxes))
+                expected = (-gross if side == "BUY" else gross) + Decimal(trade_request.commission) - expenses
                 if abs(expected - Decimal(trade_request.net_cash)) > Decimal("0.01"):
                     raise MappingContractViolationError(
                         "mapping contract violation: OPT multiplier and execution economics conflict with netCash "
