@@ -12,7 +12,7 @@ from app.domain.flex_parsing import domain_flex_optional_date_matches
 from .open_positions import db_open_position_is_summary
 from .portfolio_interfaces import ReconciliationSourceRecord
 from .published_flex_sections import db_published_flex_sections_history
-from .raw_fields import db_raw_numeric
+from .raw_fields import db_cash_conversion_rate, db_raw_numeric
 
 
 def db_report_reconciliation(
@@ -89,7 +89,8 @@ def db_reconciliation_sources(
         "AND event.report_date_local<=s.report_date_local "
     )
     cash_history = (
-        "FROM event_cashflow event WHERE event.account_id=s.account_id "
+        "FROM event_cashflow event JOIN raw_record raw ON raw.raw_record_id=event.source_raw_record_id "
+        "WHERE event.account_id=s.account_id "
         "AND event.instrument_id=s.instrument_id AND event.report_date_local<=s.report_date_local "
     )
 
@@ -107,11 +108,12 @@ def db_reconciliation_sources(
         f"({converted_expense('-event.commission', commission_fx_rate)}) + "
         f"({converted_expense('ABS(event.fees)', trade_fx_rate)})"
     )
-    cash_fees = converted_expense("event.fees", event_conversion)
-    cash_tax = converted_expense("event.withholding_tax", event_conversion)
+    cash_conversion = db_cash_conversion_rate("s.currency")
+    cash_fees = converted_expense("event.fees", cash_conversion)
+    cash_tax = converted_expense("event.withholding_tax", cash_conversion)
     cash_amount = (
         "CASE WHEN event.amount_in_base IS NOT NULL AND event.functional_currency=s.currency "
-        f"THEN event.amount_in_base ELSE event.amount * ({event_conversion}) END"
+        f"THEN event.amount_in_base ELSE event.amount * ({cash_conversion}) END"
     )
     cash_net = f"({cash_amount}) - ({cash_fees}) - ({cash_tax})"
     cash_reported_fees = f"({cash_fees}) - CASE WHEN event.cash_action='Other Fees' THEN ({cash_amount}) ELSE 0 END"
@@ -232,7 +234,7 @@ def db_reconciliation_sources(
         result.append(ReconciliationSourceRecord(
             report_date_local=row["report_date_local"], instrument_id=row["instrument_id"], conid=row["conid"],
             symbol=row["symbol"], currency=row["currency"], position_qty=str(row["position_qty"]),
-            realized_pnl=str(row["realized_pnl"]), unrealized_pnl=str(row["unrealized_pnl"]), fees=str(row["fees"]),
+            realized_pnl=_numeric(row["realized_pnl"]), unrealized_pnl=_numeric(row["unrealized_pnl"]), fees=str(row["fees"]),
             withholding_tax=str(row["withholding_tax"]),
             broker_position_qty=_numeric(row["broker_position_qty"]) if position_dates_match else None,
             broker_realized_pnl=_numeric(row["broker_realized_pnl"]),

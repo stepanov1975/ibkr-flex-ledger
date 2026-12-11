@@ -318,11 +318,17 @@ class StockLedgerSnapshotService:
             fx_sources: set[str] = set()
             fx_dependencies: dict[tuple[str, str, date], str | None] = {}
             missing_fx = False
+            valuation = open_position_valuation_map.get(instrument_id)
+            option_multiplier = self._positive_decimal_or_none(valuation.multiplier) if valuation else None
             for trade in instrument_trades:
                 input_fx_sources: set[str] = set()
                 input_fx_dependencies: dict[tuple[str, str, date], str | None] = {}
                 input_missing_fx = False
                 contract_multiplier = self._trade_contract_multiplier(trade)
+                if trade.asset_category.strip().upper() == "OPT":
+                    if option_multiplier is not None and option_multiplier != contract_multiplier:
+                        raise ValueError(f"Conflicting OPT multipliers for instrument {instrument_id}")
+                    option_multiplier = contract_multiplier
                 trade_fx_rate, trade_fx_source = self._resolve_fx_rate(
                     currency=trade.currency,
                     functional_currency=normalized_functional_currency,
@@ -428,6 +434,7 @@ class StockLedgerSnapshotService:
                     fx_dependencies.update(origin_dependencies)
                     missing_fx |= origin_missing
                     uncertain_delivery |= source_id in uncertain_delivery_sources
+            basis_fx_missing = missing_fx
             fifo_cost_basis = self._build_open_cost_basis(fifo_result.open_lots)
 
             cashflow_amount_total = Decimal("0")
@@ -442,17 +449,20 @@ class StockLedgerSnapshotService:
                 )
                 uses_conversion = (not amount_in_functional_currency or Decimal(cashflow.fees or '0') != 0
                                    or Decimal(cashflow.withholding_tax or '0') != 0)
-                cashflow_fx_rate, cashflow_fx_source = self._resolve_fx_rate(
-                    currency=cashflow.currency,
-                    functional_currency=normalized_functional_currency,
-                    report_date_local=cashflow.report_date_local,
-                    fx_rates=fx_rates,
-                    fx_dependencies=fx_dependencies if uses_conversion else None,
-                )
+                cashflow_fx_rate = self._positive_decimal_or_none(cashflow.fx_rate_to_base)
+                if (cashflow_fx_rate is not None and cashflow.currency.strip().upper() != normalized_functional_currency
+                        and cashflow.functional_currency.strip().upper() == normalized_functional_currency):
+                    cashflow_fx_source = "cashflow_fx_rate_to_base"
+                else:
+                    cashflow_fx_rate, cashflow_fx_source = self._resolve_fx_rate(
+                        currency=cashflow.currency,
+                        functional_currency=normalized_functional_currency,
+                        report_date_local=cashflow.report_date_local,
+                        fx_rates=fx_rates,
+                        fx_dependencies=fx_dependencies if uses_conversion else None,
+                    )
                 if cashflow_fx_rate is None:
-                    if not amount_in_functional_currency or Decimal(cashflow.fees or "0") != Decimal("0") or Decimal(
-                        cashflow.withholding_tax or "0"
-                    ) != Decimal("0"):
+                    if uses_conversion:
                         missing_fx = True
                     cashflow_fx_rate = Decimal("0")
                 if amount_in_functional_currency:
@@ -477,6 +487,8 @@ class StockLedgerSnapshotService:
             trade_fee_total = sum((trade.fees or Decimal("0") for trade in converted_trades), Decimal("0"))
             total_fee_impact = trade_fee_total + cashflow_fees_total
             realized_pnl = fifo_result.realized_pnl + cashflow_amount_total - cashflow_deductions_total
+            realized_fx_missing = missing_fx
+            market_value: Decimal | None = None
             snapshot_position_quantity = fifo_result.position_quantity
             snapshot_cost_basis = fifo_cost_basis
             unrealized_pnl = Decimal("0")
@@ -507,6 +519,7 @@ class StockLedgerSnapshotService:
                         valuation_source = "FX_RATE_MISSING_ALL_SOURCES"
                     else:
                         mark_price_base = local_mark_price * mark_fx_rate
+                        market_value = mark_price_base * fifo_result.position_quantity
                 unrealized_pnl = mark_price_base * fifo_result.position_quantity - sum(
                     (lot.cost_basis_remaining for lot in fifo_result.open_lots), Decimal("0"),
                 )
@@ -621,6 +634,11 @@ class StockLedgerSnapshotService:
                         if broker_unrealized is not None:
                             missing_valuation = True
 
+            # FIFO still tracks quantities when a conversion is unavailable. Never
+            # publish its partial cash amounts as the cost or gain on those shares.
+            unrealized_fx_missing = basis_fx_missing or valuation_source == "FX_RATE_MISSING_ALL_SOURCES" or (
+                missing_valuation and missing_fx
+            )
             total_pnl = realized_pnl + unrealized_pnl
             quantity_mismatch = ingestion_run_id is not None and snapshot_position_quantity != fifo_result.position_quantity
             broker_only = ingestion_run_id is not None and valuation_record is not None and not has_canonical_history
@@ -637,10 +655,11 @@ class StockLedgerSnapshotService:
                     report_date_local=normalized_report_date,
                     instrument_id=instrument_id,
                     position_qty=str(snapshot_position_quantity),
-                    cost_basis=snapshot_cost_basis,
-                    realized_pnl=str(realized_pnl),
-                    unrealized_pnl=str(unrealized_pnl),
-                    total_pnl=str(total_pnl),
+                    cost_basis=None if basis_fx_missing else snapshot_cost_basis,
+                    market_value=None if market_value is None else str(market_value),
+                    realized_pnl=None if realized_fx_missing else str(realized_pnl),
+                    unrealized_pnl=None if unrealized_fx_missing else str(unrealized_pnl),
+                    total_pnl=None if realized_fx_missing or unrealized_fx_missing else str(total_pnl),
                     fees=str(total_fee_impact),
                     withholding_tax=str(withholding_tax_total),
                     currency=normalized_functional_currency,

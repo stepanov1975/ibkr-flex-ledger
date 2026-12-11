@@ -36,6 +36,7 @@ def test_portfolio_symbols_are_links_to_instrument_history():
     response = _page('/ui')
     script = response.text.split('<script>')[1].split('</script>')[0].rsplit('loadAll();', 1)[0]
     context = _context(script)
+    assert context.eval("formatPnlTotal(null, 'USD')") == 'USD N/A'
     identifier = str(uuid4())
     context.eval('latestPnlItems='+json.dumps([
         {'instrument_id': identifier, 'symbol': '<TEST>', 'asset_category': 'STK', 'position_qty': '3', 'currency': 'USD'},
@@ -122,3 +123,17 @@ def test_overlapping_refreshes_do_not_duplicate_rows_and_can_refresh_after_compl
         pass
     assert context.eval("nodes['stock-name'].textContent") == 'UPDATED'
     assert context.eval('nodes.activity.children.length') == 0
+
+
+def test_history_keeps_subcent_execution_prices_and_rounds_cash_to_cents():
+    response = _page(f'/ui/stocks/{uuid4()}')
+    script = response.text.split('<script>')[1].split('</script>')[0].rsplit('loadHistory();', 1)[0]
+    context = _context(script)
+    context.eval("""
+      Intl.NumberFormat=function(locale,options){
+        return {format:value=>Number(value).toFixed(options.maximumFractionDigits)}};
+      renderHistory({symbol:'TEST',totals:[],positions:[],lots:[],activity:[
+        {event_type:'trade',quantity:'400',price:'1.215',amount:'-486',currency:'USD'}]});
+    """)
+    assert context.eval("nodes.activity.children[0].children[5].textContent") == '1.21500000'
+    assert context.eval("nodes.activity.children[0].children[6].textContent") == '-486.00'

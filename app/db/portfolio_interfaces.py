@@ -71,12 +71,13 @@ class InstrumentPnlReportRecord:
     currency: str
     position_qty: str
     cost_basis: str | None
-    realized_pnl: str
-    unrealized_pnl: str
-    total_pnl: str
+    realized_pnl: str | None
+    unrealized_pnl: str | None
+    total_pnl: str | None
     provisional: bool
     unresolved_case_count: int
     valuation_source: str | None
+    market_value: str | None = None
 
 
 @dataclass(frozen=True)
@@ -85,9 +86,9 @@ class LabelPnlReportRecord:
     label_id: UUID
     label_name: str
     instrument_count: int
-    realized_pnl: str
-    unrealized_pnl: str
-    total_pnl: str
+    realized_pnl: str | None
+    unrealized_pnl: str | None
+    total_pnl: str | None
     fees: str
     withholding_tax: str
     provisional: bool
@@ -178,8 +179,8 @@ class ReconciliationSourceRecord:
     symbol: str
     currency: str
     position_qty: str
-    realized_pnl: str
-    unrealized_pnl: str
+    realized_pnl: str | None
+    unrealized_pnl: str | None
     fees: str
     withholding_tax: str
     broker_position_qty: str | None

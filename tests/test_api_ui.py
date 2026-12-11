@@ -40,8 +40,8 @@ def test_dashboard_formats_pnl_amounts_with_each_instruments_currency() -> None:
     assert "formatCurrency(item.total_pnl,item.currency)" in response.text
 
 
-def test_dashboard_formats_positions_as_integers_or_three_decimal_numbers() -> None:
-    """Render whole positions without decimals and round fractional positions."""
+def test_dashboard_preserves_fractional_share_precision() -> None:
+    """Show all eight available decimals without padding whole shares."""
 
     application = FastAPI()
     application.include_router(api_create_ui_router())
@@ -50,7 +50,7 @@ def test_dashboard_formats_positions_as_integers_or_three_decimal_numbers() -> N
 
     assert response.status_code == 200
     assert "minimumFractionDigits:0" in response.text
-    assert "maximumFractionDigits:3" in response.text
+    assert "maximumFractionDigits:8" in response.text
     assert "formatPosition(item.position_qty)" in response.text
 
 
@@ -418,6 +418,7 @@ def test_portfolio_shows_provisional_rows_and_totals() -> None:
     assert "Provisional" in context.eval("nodes['pnl-state'].textContent")
     assert context.eval("nodes['total-pnl'].className") == "metric bad"
     assert context.eval("requested") == "/reports/pnl/latest"
+    assert "21/08/26" in context.eval("nodes['statement-date'].textContent")
     assert context.eval("nodes['total-pnl'].textContent.replaceAll(',','')") == "-EUR 1.01 · USD 9007199254740997.01"
     context.eval("row.provisional=false;row.unresolved_case_count=0;loadPnl()")
     while context.execute_pending_job():

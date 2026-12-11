@@ -14,7 +14,8 @@ from app.domain.flex_parsing import domain_flex_normalize_optional_text
 
 def action_evidence(connection: Connection, event_id: UUID) -> dict[str, Any]:
     event = connection.execute(text(
-        "SELECT e.*, r.raw_artifact_id FROM event_corp_action e "
+        "SELECT e.*, r.raw_artifact_id, approval.source_signature AS approved_signature FROM event_corp_action e "
+        "LEFT JOIN corporate_action_resolution approval USING (event_corp_action_id) "
         "JOIN raw_record r ON r.raw_record_id=e.source_raw_record_id WHERE e.event_corp_action_id=:id"
     ), {'id': event_id}).mappings().one()
     rows = connection.execute(text(
@@ -39,11 +40,22 @@ def action_evidence(connection: Connection, event_id: UUID) -> dict[str, Any]:
             'report_date_local': _date(payload.get('reportDate')),
             'description': payload.get('description'), 'instrument_id': str(row['instrument_id']) if row['instrument_id'] else None,
         })
-    signature = hashlib.sha256(json.dumps({
-        'action_id': event['action_id'], 'date': str(event['report_date_local']), 'type': event['reorg_code'],
-        'legs': [row['exact_payload'] for row in rows],
-        'identities': [(str(row['instrument_id']), row['instrument_currency'], row['asset_category']) for row in rows],
-    }, sort_keys=True).encode()).hexdigest()
+    # Database collations can reverse the two legs after a restore. Bind each
+    # payload to its instrument and accept only an exact prior ordering.
+    ordered = sorted(rows, key=lambda row: row['exact_payload'])
+
+    def sign() -> str:
+        return hashlib.sha256(json.dumps({
+            'action_id': event['action_id'], 'date': str(event['report_date_local']), 'type': event['reorg_code'],
+            'legs': [row['exact_payload'] for row in ordered],
+            'identities': [(str(row['instrument_id']), row['instrument_currency'], row['asset_category']) for row in ordered],
+        }, sort_keys=True).encode()).hexdigest()
+
+    signature = sign()
+    if len(ordered) == 2 and event['approved_signature'] and signature != event['approved_signature']:
+        ordered.reverse()
+        if sign() == event['approved_signature']:
+            signature = event['approved_signature']
     result: dict[str, Any] = {'broker_legs': legs, 'resolution_options': [], 'source_signature': signature}
     kind = event['reorg_code']
     if kind not in {'IC', 'SPINOFF'}:

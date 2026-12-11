@@ -16,7 +16,6 @@ database = _database
 
 def test_migration_invalidates_legacy_valuation_without_rewriting_amounts(database):
     config = Config("alembic.ini")
-    command.downgrade(config, "20261117_19")
     root = ET.fromstring(_SEEDED_PAYLOAD)
     position = root.find(".//OpenPosition")
     position.set("multiplier", "1")
@@ -25,6 +24,7 @@ def test_migration_invalidates_legacy_valuation_without_rewriting_amounts(databa
         orchestrator, adapter, *_ = _harness(database, account=account)
         adapter.payload_bytes = ET.tostring(root)
         assert orchestrator.job_execute("ingestion_run").status == "success"
+    command.downgrade(config, "20261117_19")
     with database.begin() as connection:
         connection.execute(text(
             "UPDATE raw_record SET source_payload = jsonb_set(source_payload, '{reportDate}', to_jsonb(CAST(:day AS text))) "

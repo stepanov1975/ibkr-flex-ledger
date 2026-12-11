@@ -7,7 +7,8 @@ canonical mapping.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, tzinfo
+from zoneinfo import ZoneInfo
 
 _DOMAIN_FLEX_TIMESTAMP_TZ_ABBREVIATION_TO_OFFSET = {
     "EST": "-0500",
@@ -103,7 +104,12 @@ def domain_flex_optional_date_matches(value: object | None, statement_date: date
     return statement_date is None or supplied is None or domain_flex_parse_local_date(supplied) == statement_date
 
 
-def domain_flex_parse_timestamp_to_utc_iso(value: str) -> str | None:
+def domain_flex_parse_trade_timestamp(value: str) -> str | None:
+    """Interpret offset-free execution times in the statement's Eastern timezone."""
+    return domain_flex_parse_timestamp_to_utc_iso(value, naive_timezone=ZoneInfo("America/New_York"))
+
+
+def domain_flex_parse_timestamp_to_utc_iso(value: str, *, naive_timezone: tzinfo = timezone.utc) -> str | None:
     """Parse one Flex timestamp and normalize it to UTC ISO-8601.
 
     Args:
@@ -125,14 +131,14 @@ def domain_flex_parse_timestamp_to_utc_iso(value: str) -> str | None:
             parsed_value = datetime.fromisoformat(candidate)
         except ValueError:
             continue
-        return _domain_flex_normalize_timestamp_to_utc_iso(parsed_value)
+        return _domain_flex_normalize_timestamp_to_utc_iso(parsed_value, naive_timezone)
 
     for supported_format in ("%Y%m%d;%H%M%S", "%Y-%m-%d,%H:%M:%S"):
         try:
             parsed_value = datetime.strptime(normalized_value, supported_format)
         except ValueError:
             continue
-        return _domain_flex_normalize_timestamp_to_utc_iso(parsed_value)
+        return _domain_flex_normalize_timestamp_to_utc_iso(parsed_value, naive_timezone)
 
     timestamp_with_numeric_offset = _domain_flex_replace_ibkr_timezone_abbreviation_with_offset(normalized_value)
     if timestamp_with_numeric_offset is not None:
@@ -141,7 +147,7 @@ def domain_flex_parse_timestamp_to_utc_iso(value: str) -> str | None:
                 parsed_value = datetime.strptime(timestamp_with_numeric_offset, supported_format)
             except ValueError:
                 continue
-            return _domain_flex_normalize_timestamp_to_utc_iso(parsed_value)
+            return _domain_flex_normalize_timestamp_to_utc_iso(parsed_value, naive_timezone)
 
     return None
 
@@ -254,7 +260,7 @@ def _domain_flex_deduplicate_candidates(candidate_values: list[str]) -> list[str
     return unique_candidates
 
 
-def _domain_flex_normalize_timestamp_to_utc_iso(value: datetime) -> str:
+def _domain_flex_normalize_timestamp_to_utc_iso(value: datetime, naive_timezone: tzinfo) -> str:
     """Normalize datetime value to deterministic UTC ISO-8601 string.
 
     Args:
@@ -268,7 +274,7 @@ def _domain_flex_normalize_timestamp_to_utc_iso(value: datetime) -> str:
     """
 
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc).isoformat()
+        value = value.replace(tzinfo=naive_timezone)
     return value.astimezone(timezone.utc).isoformat()
 
 
@@ -276,4 +282,5 @@ __all__ = [
     "domain_flex_normalize_optional_text",
     "domain_flex_parse_local_date",
     "domain_flex_parse_timestamp_to_utc_iso",
+    "domain_flex_parse_trade_timestamp",
 ]

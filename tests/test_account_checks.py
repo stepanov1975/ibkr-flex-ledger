@@ -97,6 +97,11 @@ def test_period_trading_gain_subtracts_cash_with_the_snapshot_conversion():
     e["fx"] = [LedgerFxRateRecord(date(2026, 9, 10), "EUR", "USD", "2", "conversion_rates", UUID(int=1), UUID(int=2))]
 
     check = next(c for c in account_calculation_checks(rows, e) if c["name"] == "Period realized trading P&L")
+    assert check["calculated"] == D("110")
+    assert check["status"] == "matched"
+
+    e["cash"][0]["payload"] = {}
+    check = next(c for c in account_calculation_checks(rows, e) if c["name"] == "Period realized trading P&L")
     assert check["calculated"] == D("100")
     assert check["status"] == "different"
 

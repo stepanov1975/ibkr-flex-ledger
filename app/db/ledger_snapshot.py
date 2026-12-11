@@ -15,7 +15,7 @@ from app.domain.corporate_actions import domain_classify_corporate_action
 from app.domain.flex_parsing import domain_flex_normalize_optional_text, domain_flex_parse_local_date
 from sqlalchemy.exc import SQLAlchemyError
 
-from .raw_fields import db_trade_is_delivery
+from .raw_fields import db_cash_transaction_rate, db_trade_is_delivery
 from .session import db_connection_scope
 from .open_positions import OPEN_POSITIONS_SUMMARY_UNAVAILABLE, db_open_position_is_summary
 
@@ -148,15 +148,16 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
                 yield SQLAlchemyLedgerSnapshotService(self._engine, connection=connection)
 
     def db_ledger_prior_holding_ids(self, account_id: str, report_date_local: str) -> list[str]:
-        """Retain prior holdings with a nonzero or unavailable broker quantity."""
+        """Revisit existing daily rows and prior nonzero or unavailable holdings."""
         try:
             with self._connection_scope() as connection:
                 return [str(identifier) for identifier in connection.execute(text(
-                    "WITH latest AS (SELECT DISTINCT ON (instrument_id) instrument_id,position_qty,valuation_source "
+                    "WITH latest AS (SELECT DISTINCT ON (instrument_id) instrument_id,position_qty,valuation_source,report_date_local "
                     "FROM pnl_snapshot_daily WHERE account_id=:account_id AND report_date_local<=CAST(:day AS date) "
                     "ORDER BY instrument_id,report_date_local DESC) "
                     "SELECT instrument_id FROM latest JOIN instrument USING(instrument_id) "
-                    "WHERE (position_qty<>0 OR valuation_source=:summary_unavailable "
+                    # A corrected cashflow can leave its former day with no events.
+                    "WHERE (report_date_local=CAST(:day AS date) OR position_qty<>0 OR valuation_source=:summary_unavailable "
                     "OR cashflow_reassigned_at_utc IS NOT NULL) "
                     "AND UPPER(BTRIM(asset_category)) NOT IN ('CASH','FX')"
                 ), {'account_id': account_id, 'day': report_date_local,
@@ -423,8 +424,9 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
         statement = (
             "SELECT "
             "event_cashflow_id, account_id, instrument_id, report_date_local, withholding_tax, fees, "
-            "functional_currency, amount, amount_in_base, currency, cash_action "
-            "FROM event_cashflow "
+            "functional_currency, amount, amount_in_base, currency, cash_action, "
+            f"(SELECT {db_cash_transaction_rate()} FROM raw_record raw "
+            "WHERE raw.raw_record_id=event_cashflow.source_raw_record_id) AS fx_rate_to_base FROM event_cashflow "
             "WHERE account_id = :account_id "
             "AND (CAST(:through_report_date_local AS date) IS NULL "
             "OR report_date_local <= CAST(:through_report_date_local AS date)) "
@@ -463,6 +465,7 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
                 amount_in_base=None if row["amount_in_base"] is None else str(row["amount_in_base"]),
                 currency=row["currency"],
                 cash_action=row["cash_action"],
+                fx_rate_to_base=None if row["fx_rate_to_base"] is None else str(row["fx_rate_to_base"]),
             )
             for row in rows
         ]
@@ -827,6 +830,7 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
                             "CAST(:remaining_quantity AS numeric), CAST(:open_price AS numeric), "
                             "CAST(:cost_basis_open AS numeric), CAST(:cost_basis_remaining AS numeric), CAST(:realized_pnl_to_date AS numeric), :status) "
                             "ON CONFLICT (position_lot_id) DO UPDATE SET "
+                            "opened_at_utc = EXCLUDED.opened_at_utc, "
                             "open_quantity = EXCLUDED.open_quantity, "
                             "remaining_quantity = EXCLUDED.remaining_quantity, "
                             "cost_basis_remaining = EXCLUDED.cost_basis_remaining, "
@@ -871,7 +875,7 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
                         "INSERT INTO pnl_snapshot_daily ("
                         "account_id, report_date_local, instrument_id, position_qty, cost_basis, realized_pnl, unrealized_pnl, "
                         "total_pnl, fees, withholding_tax, currency, calculation_provisional, provisional, "
-                        "valuation_source, fx_source, ingestion_run_id, fx_dependencies"
+                        "valuation_source, fx_source, ingestion_run_id, fx_dependencies, market_value"
                         ") VALUES ("
                         ":account_id, CAST(:report_date_local AS date), CAST(:instrument_id AS uuid), "
                         "CAST(:position_qty AS numeric), CAST(:cost_basis AS numeric), CAST(:realized_pnl AS numeric), "
@@ -882,11 +886,11 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
                         "OR EXISTS (SELECT 1 FROM event_corp_action e "
                         "WHERE e.instrument_id = CAST(:instrument_id AS uuid) AND e.requires_manual)), "
                         ":valuation_source, :fx_source, "
-                        "CAST(:ingestion_run_id AS uuid), CAST(:fx_dependencies AS jsonb)"
+                        "CAST(:ingestion_run_id AS uuid), CAST(:fx_dependencies AS jsonb), CAST(:market_value AS numeric)"
                         ") ON CONFLICT ON CONSTRAINT uq_pnl_snapshot_daily_account_date_instrument DO UPDATE SET "
                         "calculated_at_utc = clock_timestamp(), "
                         "position_qty = EXCLUDED.position_qty, "
-                        "cost_basis = EXCLUDED.cost_basis, "
+                        "cost_basis = EXCLUDED.cost_basis, market_value = EXCLUDED.market_value, "
                         "realized_pnl = EXCLUDED.realized_pnl, "
                         "unrealized_pnl = EXCLUDED.unrealized_pnl, "
                         "total_pnl = EXCLUDED.total_pnl, "
@@ -1149,9 +1153,10 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
             "instrument_id": self._db_ledger_validate_uuid_text(request.instrument_id, "request.instrument_id"),
             "position_qty": self._db_ledger_validate_non_empty_text(request.position_qty, "request.position_qty"),
             "cost_basis": request.cost_basis,
-            "realized_pnl": self._db_ledger_validate_non_empty_text(request.realized_pnl, "request.realized_pnl"),
-            "unrealized_pnl": self._db_ledger_validate_non_empty_text(request.unrealized_pnl, "request.unrealized_pnl"),
-            "total_pnl": self._db_ledger_validate_non_empty_text(request.total_pnl, "request.total_pnl"),
+            "market_value": request.market_value,
+            "realized_pnl": self._db_ledger_validate_optional_text(request.realized_pnl),
+            "unrealized_pnl": self._db_ledger_validate_optional_text(request.unrealized_pnl),
+            "total_pnl": self._db_ledger_validate_optional_text(request.total_pnl),
             "fees": self._db_ledger_validate_non_empty_text(request.fees, "request.fees"),
             "withholding_tax": self._db_ledger_validate_non_empty_text(request.withholding_tax, "request.withholding_tax"),
             "currency": self._db_ledger_validate_non_empty_text(request.currency, "request.currency"),
@@ -1182,9 +1187,9 @@ class SQLAlchemyLedgerSnapshotService(LedgerSnapshotRepositoryPort):
             instrument_id=row["instrument_id"],
             position_qty=str(row["position_qty"]),
             cost_basis=None if row["cost_basis"] is None else str(row["cost_basis"]),
-            realized_pnl=str(row["realized_pnl"]),
-            unrealized_pnl=str(row["unrealized_pnl"]),
-            total_pnl=str(row["total_pnl"]),
+            realized_pnl=None if row["realized_pnl"] is None else str(row["realized_pnl"]),
+            unrealized_pnl=None if row["unrealized_pnl"] is None else str(row["unrealized_pnl"]),
+            total_pnl=None if row["total_pnl"] is None else str(row["total_pnl"]),
             fees=str(row["fees"]),
             withholding_tax=str(row["withholding_tax"]),
             currency=row["currency"],

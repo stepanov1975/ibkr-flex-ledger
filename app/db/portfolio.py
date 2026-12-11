@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.domain.flex_parsing import domain_flex_optional_date_matches
 
+from .raw_fields import db_cash_conversion_rate
 from .reconciliation import db_reconciliation_sources, db_report_reconciliation
 from .stock_history import db_stock_history
 from .open_positions import db_open_position_is_summary
@@ -404,7 +405,7 @@ class SQLAlchemyPortfolioService:
             "AND (CAST(:date_to AS date) IS NULL OR s.report_date_local<=:date_to) "
         )
         query = text(
-            "SELECT s.report_date_local, s.instrument_id, i.conid, i.symbol, i.asset_category, s.currency, s.position_qty, s.cost_basis, "
+            "SELECT s.report_date_local, s.instrument_id, i.conid, i.symbol, i.asset_category, s.currency, s.position_qty, s.cost_basis, s.market_value, "
             "s.realized_pnl, s.unrealized_pnl, s.total_pnl, s.provisional, s.valuation_source, "
             "(SELECT count(*) FROM corporate_action_manual_case c WHERE c.instrument_id=s.instrument_id AND c.status='open') "
             "AS unresolved_case_count FROM pnl_snapshot_daily s JOIN instrument i USING (instrument_id) "
@@ -419,10 +420,12 @@ class SQLAlchemyPortfolioService:
                 symbol=row["symbol"], asset_category=row["asset_category"], currency=row["currency"],
                 position_qty=str(row["position_qty"]),
                 cost_basis=None if row["cost_basis"] is None else str(row["cost_basis"]),
-                realized_pnl=str(row["realized_pnl"]), unrealized_pnl=str(row["unrealized_pnl"]),
-                total_pnl=str(row["total_pnl"]), provisional=bool(row["provisional"]),
+                realized_pnl=None if row["realized_pnl"] is None else str(row["realized_pnl"]),
+                unrealized_pnl=None if row["unrealized_pnl"] is None else str(row["unrealized_pnl"]),
+                total_pnl=None if row["total_pnl"] is None else str(row["total_pnl"]), provisional=bool(row["provisional"]),
                 unresolved_case_count=int(row["unresolved_case_count"]),
                 valuation_source=row["valuation_source"],
+                market_value=None if row["market_value"] is None else str(row["market_value"]),
             )
             for row in rows
         ]
@@ -439,8 +442,11 @@ class SQLAlchemyPortfolioService:
                 rows = connection.execute(
                     text(
                         "SELECT s.report_date_local, l.label_id, l.name AS label_name, count(DISTINCT s.instrument_id) "
-                        "AS instrument_count, sum(s.realized_pnl) AS realized_pnl, sum(s.unrealized_pnl) AS unrealized_pnl, "
-                        "sum(s.total_pnl) AS total_pnl, sum(s.fees) AS fees, sum(s.withholding_tax) AS withholding_tax, "
+                        "AS instrument_count, "
+                        "CASE WHEN count(s.realized_pnl)=count(*) THEN sum(s.realized_pnl) END AS realized_pnl, "
+                        "CASE WHEN count(s.unrealized_pnl)=count(*) THEN sum(s.unrealized_pnl) END AS unrealized_pnl, "
+                        "CASE WHEN count(s.total_pnl)=count(*) THEN sum(s.total_pnl) END AS total_pnl, "
+                        "sum(s.fees) AS fees, sum(s.withholding_tax) AS withholding_tax, "
                         "bool_or(s.provisional) AS provisional FROM pnl_snapshot_daily s "
                         "JOIN instrument_label il USING (instrument_id) JOIN label l USING (label_id) "
                         "WHERE s.account_id=:account_id AND (CAST(:date_from AS date) IS NULL OR s.report_date_local>=:date_from) "
@@ -456,8 +462,9 @@ class SQLAlchemyPortfolioService:
         return [
             LabelPnlReportRecord(
                 report_date_local=row["report_date_local"], label_id=row["label_id"], label_name=row["label_name"],
-                instrument_count=int(row["instrument_count"]), realized_pnl=str(row["realized_pnl"]),
-                unrealized_pnl=str(row["unrealized_pnl"]), total_pnl=str(row["total_pnl"]), fees=str(row["fees"]),
+                instrument_count=int(row["instrument_count"]), realized_pnl=None if row["realized_pnl"] is None else str(row["realized_pnl"]),
+                unrealized_pnl=None if row["unrealized_pnl"] is None else str(row["unrealized_pnl"]),
+                total_pnl=None if row["total_pnl"] is None else str(row["total_pnl"]), fees=str(row["fees"]),
                 withholding_tax=str(row["withholding_tax"]), provisional=bool(row["provisional"]),
             )
             for row in rows
@@ -576,18 +583,15 @@ class SQLAlchemyPortfolioService:
             "ELSE event.cash_action END AS category, "
             "CASE WHEN UPPER(BTRIM(event.functional_currency))<>'USD' THEN NULL "
             "WHEN event.amount_in_base IS NOT NULL THEN -event.amount_in_base "
-            "WHEN UPPER(BTRIM(event.currency))='USD' THEN -event.amount "
-            "WHEN BTRIM(COALESCE(raw.source_payload->>'fxRateToBase', '')) "
-            "~ '^[+]?[0-9]+([.][0-9]+)?$' "
-            "AND (raw.source_payload->>'fxRateToBase')::numeric>0 "
-            "THEN -event.amount*(raw.source_payload->>'fxRateToBase')::numeric ELSE NULL END AS net_cost_usd, "
+            f"ELSE -event.amount*({db_cash_conversion_rate("event.functional_currency")}) END AS net_cost_usd, "
             "CASE WHEN event.cash_action='Withholding Tax' THEN true "
-            "WHEN event.cash_action='Other Fees' THEN event.instrument_id IS NOT NULL "
+            "WHEN event.cash_action IN ('Other Fees','Commission Adjustments') THEN event.instrument_id IS NOT NULL "
             "ELSE false END AS included_in_instrument_pnl, "
             "event.report_date_local AS activity_date FROM event_cashflow event "
             "JOIN raw_record raw ON raw.raw_record_id=event.source_raw_record_id "
             "WHERE event.account_id=:account_id AND event.cash_action<>'Deposits/Withdrawals' "
-            "AND (LOWER(event.cash_action) LIKE '%interest%' OR LOWER(event.cash_action) LIKE '%fee%' "
+            "AND (event.cash_action='Commission Adjustments' OR LOWER(event.cash_action) LIKE '%interest%' "
+            "OR LOWER(event.cash_action) LIKE '%fee%' "
             "OR LOWER(event.cash_action) LIKE '%tax%')"
             "), transaction_tax_candidates AS ("
             "SELECT raw.source_payload, artifact.report_date_local, raw.created_at_utc, raw.raw_record_id, "
@@ -634,11 +638,7 @@ class SQLAlchemyPortfolioService:
             "WITH dividend_events AS (SELECT event.cash_action, event.report_date_local AS activity_date, "
             "CASE WHEN UPPER(BTRIM(event.functional_currency))<>'USD' THEN NULL "
             "WHEN event.amount_in_base IS NOT NULL THEN event.amount_in_base "
-            "WHEN UPPER(BTRIM(event.currency))='USD' THEN event.amount "
-            "WHEN BTRIM(COALESCE(raw.source_payload->>'fxRateToBase', '')) "
-            "~ '^[+]?[0-9]+([.][0-9]+)?$' "
-            "AND (raw.source_payload->>'fxRateToBase')::numeric>0 "
-            "THEN event.amount*(raw.source_payload->>'fxRateToBase')::numeric ELSE NULL END AS amount_usd "
+            f"ELSE event.amount*({db_cash_conversion_rate("event.functional_currency")}) END AS amount_usd "
             "FROM event_cashflow event JOIN raw_record raw ON raw.raw_record_id=event.source_raw_record_id "
             "WHERE event.account_id=:account_id AND event.cash_action IN "
             "('Dividends', 'Payment In Lieu Of Dividends', 'Withholding Tax')) "

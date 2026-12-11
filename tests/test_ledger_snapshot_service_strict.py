@@ -1013,7 +1013,7 @@ def test_snapshot_exact_match_with_missing_market_input_is_provisional(
     )
 
     snapshot = repository.snapshot_requests.requests[0]
-    assert snapshot.unrealized_pnl == "0"
+    assert snapshot.unrealized_pnl == (None if fx is None else "0")
     assert snapshot.valuation_source == "EOD_MARK_MISSING_ALL_SOURCES"
     assert snapshot.provisional is True
 
@@ -1325,8 +1325,12 @@ def test_snapshot_converts_commission_currency_independently(
     )
     snapshot = repository.snapshot_requests.requests[0]
     assert Decimal(snapshot.fees) == Decimal(expected_fees)
-    assert Decimal(snapshot.cost_basis or "0") == Decimal("1200") + Decimal(expected_fees)
-    assert Decimal(snapshot.unrealized_pnl) == -Decimal(expected_fees)
+    if provisional:
+        assert snapshot.cost_basis is snapshot.unrealized_pnl is snapshot.total_pnl is None
+        assert Decimal(snapshot.market_value) == 1200
+    else:
+        assert Decimal(snapshot.cost_basis) == Decimal("1200") + Decimal(expected_fees)
+        assert Decimal(snapshot.unrealized_pnl) == -Decimal(expected_fees)
     assert snapshot.provisional is provisional
     assert repository.fx_currencies is not None and commission_currency in repository.fx_currencies
     assert ("FX_RATE_MISSING_ALL_SOURCES" in (snapshot.fx_source or "")) is provisional
@@ -1467,8 +1471,11 @@ def test_same_day_transfer_chain_carries_transitive_fx_context_before_uuid_order
     assert snapshot.provisional is (fx_rate is None)
     assert ("FX_RATE_MISSING_ALL_SOURCES" if fx_rate is None else "conversion_rates_exact") in snapshot.fx_source
     assert Decimal(snapshot.position_qty) == 5
-    assert Decimal(snapshot.cost_basis) == (0 if fx_rate is None else 100)
-    assert Decimal(snapshot.realized_pnl) == (90 if fx_rate is None else 30)
+    if fx_rate is None:
+        assert snapshot.cost_basis is snapshot.realized_pnl is snapshot.total_pnl is None
+    else:
+        assert Decimal(snapshot.cost_basis) == 100
+        assert Decimal(snapshot.realized_pnl) == 30
 
 
 def test_later_distribution_fx_context_does_not_flow_through_an_earlier_transfer():
@@ -1574,7 +1581,10 @@ def test_split_rounding_keeps_donor_fx_context_when_surviving_lot_transfers(fx_r
     assert snapshot.fx_dependencies == [{"currency": "EUR", "functional_currency": "USD",
                                          "date": "2026-08-18", "rate": fx_rate}]
     assert snapshot.provisional is (fx_rate is None)
-    assert Decimal(snapshot.cost_basis) == (10 if fx_rate is None else 12)
+    if fx_rate is None:
+        assert snapshot.cost_basis is None
+    else:
+        assert Decimal(snapshot.cost_basis) == 12
 
 
 @pytest.mark.parametrize("action,put_call,side,cost,expected", [

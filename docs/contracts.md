@@ -20,11 +20,11 @@ Rules:
 - Account scope: strictly single IBKR account.
 - Single-account API contract: `account_id` remains internal-only in API payloads; backend data-access layers use one fixed configured account context.
 - Base reporting currency: `USD`, fixed at initial setup and immutable.
-- Time policy: persist timestamps in UTC; use `Asia/Jerusalem` for timestamp display and timestamp-derived business boundaries. Explicit Flex statement dates retain their reported calendar date. UI date-only values use zero-padded `dd/mm/yy`; UI timestamps use zero-padded `dd/mm/yy hh:mm` with 24-hour time. API payloads retain their ISO date and UTC timestamp contracts.
+- Time policy: interpret offset-free trade times in `America/New_York`, honor explicit offsets and persist timestamps in UTC; use `Asia/Jerusalem` for timestamp display and timestamp-derived business boundaries. Explicit Flex statement dates retain their reported calendar date. UI date-only values use zero-padded `dd/mm/yy`; UI timestamps use zero-padded `dd/mm/yy hh:mm` with 24-hour time. API payloads retain their ISO date and UTC timestamp contracts.
 - Ingestion overlap policy: single active run lock; reject overlapping triggers with `409` and message `run already active`.
 - Live report context: exactly one broker account, consistent header/row account IDs, and AccountInformation USD base currency. Bind to successful broker history, not the internal account label.
 - Publication is atomic across canonical events, projections, artifact completion and success audit. Persist downloaded evidence before validation. Session ownership covers the whole ingestion/replay run; recover abandoned started rows only after acquiring ownership.
-- Live execution conflicts fail with `TRADE_CONSISTENCY_CONFLICT`: identity, instrument, side, quantity, timestamp, currency, price, commission, fees and net cash are protected. Derived broker valuation/FX/description fields may refresh. Replay applies the same execution-consistency checks before restoring source provenance.
+- Live execution conflicts fail with `TRADE_CONSISTENCY_CONFLICT`: identity, instrument, side, quantity, timestamp, currency, price, commission, fees, option multiplier and net cash are protected. Derived broker valuation/FX/description fields may refresh. Replay applies the same execution-consistency checks before restoring source provenance.
 - Failed atomic publications do not invalidate duplicate skips; no per-version run marker is maintained.
 - Authentication hardening for proxy headers/trust assumptions: not implemented; access is restricted to a trusted network or an operator-managed reverse proxy.
 - Reverse-proxy identity header contract validation in application code: not implemented; access is restricted to a trusted network or an operator-managed reverse proxy.
@@ -112,6 +112,17 @@ Acceptance checks:
 - Diagnostics explain which fallback source was applied.
 
 ---
+
+### 2.3 Cash conversions and unavailable values
+
+Cash amounts use the supplied `amountInBase` in the reporting currency first.
+For other amounts and local deductions, base currency uses 1. A positive
+`CashTransaction.fxRateToBase` precedes the exact or nearest earlier daily rate.
+Apply this order to the ledger, dividend and cost summaries, and reconciliation.
+
+Missing historical FX makes dependent cost and P&L amounts unavailable. Currency
+and label totals are unavailable if any contributing amount is unknown. A known
+market value remains visible separately. JSON uses `null` and CSV uses a blank field.
 
 ## 3) Corporate Action Auto-Handle Allowlist
 
@@ -208,9 +219,9 @@ Goal: lock stable schema per report endpoint.
 | `currency` | `text` | No | Reporting currency | 5 |
 | `position_qty` | `decimal(24,8)` | No | Open quantity at report boundary | 6 |
 | `cost_basis` | `decimal(24,8)` | Yes | Open cost basis | 7 |
-| `realized_pnl` | `decimal(24,8)` | No | Realized P&L in report currency | 8 |
-| `unrealized_pnl` | `decimal(24,8)` | No | Unrealized P&L in report currency | 9 |
-| `total_pnl` | `decimal(24,8)` | No | `realized_pnl + unrealized_pnl` | 10 |
+| `realized_pnl` | `decimal(24,8)` | Yes | Realized P&L in report currency | 8 |
+| `unrealized_pnl` | `decimal(24,8)` | Yes | Unrealized P&L in report currency | 9 |
+| `total_pnl` | `decimal(24,8)` | Yes | `realized_pnl + unrealized_pnl` | 10 |
 | `provisional` | `boolean` | No | True if affected by unresolved manual case | 11 |
 
 ### 6.2 Endpoint: `GET /reports/pnl/by-label`
@@ -221,9 +232,9 @@ Goal: lock stable schema per report endpoint.
 | `label_id` | `uuid` | No | Label identifier | 2 |
 | `label_name` | `text` | No | Label display name | 3 |
 | `instrument_count` | `integer` | No | Count of instruments in label group | 4 |
-| `realized_pnl` | `decimal(24,8)` | No | Group realized P&L | 5 |
-| `unrealized_pnl` | `decimal(24,8)` | No | Group unrealized P&L | 6 |
-| `total_pnl` | `decimal(24,8)` | No | Group total P&L | 7 |
+| `realized_pnl` | `decimal(24,8)` | Yes | Group realized P&L | 5 |
+| `unrealized_pnl` | `decimal(24,8)` | Yes | Group unrealized P&L | 6 |
+| `total_pnl` | `decimal(24,8)` | Yes | Group total P&L | 7 |
 | `fees` | `decimal(24,8)` | No | Group fees total | 8 |
 | `withholding_tax` | `decimal(24,8)` | No | Group withholding total | 9 |
 | `provisional` | `boolean` | No | True if any contributing row is provisional | 10 |
@@ -239,7 +250,7 @@ Goal: lock stable schema per report endpoint.
 | `metric` | `text` | No | Compared metric name | 5 |
 | `broker_value` | `decimal(24,8)` | Yes | Broker-aligned value | 6 |
 | `economic_value` | `decimal(24,8)` | Yes | Economic value | 7 |
-| `abs_diff` | `decimal(24,8)` | No | Absolute difference | 8 |
+| `abs_diff` | `decimal(24,8)` | Yes | Absolute difference | 8 |
 | `rel_diff` | `decimal(24,8)` | Yes | Relative difference | 9 |
 | `tolerance_abs` | `decimal(24,8)` | No | Applied absolute tolerance | 10 |
 | `tolerance_rel` | `decimal(24,8)` | No | Applied relative tolerance | 11 |
